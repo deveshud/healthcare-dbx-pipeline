@@ -1,4 +1,8 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
 # MAGIC # 12 · Release a chunk
 # MAGIC
@@ -8,7 +12,7 @@
 # COMMAND ----------
 
 dbutils.widgets.text("catalog", "dev_healthcare")
-dbutils.widgets.dropdown("chunk", "1", ["1", "2", "3", "4"])
+dbutils.widgets.dropdown("chunk", "2", ["1", "2", "3", "4"])
 
 catalog = dbutils.widgets.get("catalog")
 chunk   = int(dbutils.widgets.get("chunk"))
