@@ -11,7 +11,7 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 
 ---
 
-## 1. Current state (Dec 13, 2026)
+## 1. Current state (Dec 14, 2026)
 
 | Item | Status |
 |---|---|
@@ -23,8 +23,10 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 | Volumes `raw.source`, `raw.staging`, `raw.landing` (+ `raw.checkpoint` in the setup notebook) | ✅ |
 | Kaggle data in `dev_healthcare.raw.source` (18 CSVs) | ✅ dev only |
 | Chunks built in `dev_healthcare.raw.staging` | ✅ |
-| Chunk 1 released to `dev_healthcare.raw.landing/chunk_1_csv/` | ✅ |
-| Bronze / Silver / Gold | ⏳ next |
+| Chunks 1 and 2 released to `dev_healthcare.raw.landing/` | ✅ |
+| Bronze CSV tables (COPY INTO, chunks 1 and 2) | ✅ Dec 14 |
+| Lakeflow Job `bronze_ingestion_csv` (UI, steps 1–4) | ✅ Dec 14; steps 5–7 pending (see Phase 5) |
+| Silver / Gold | ⏳ |
 | CI/CD (GitHub Actions) | ⏳ design agreed, not built |
 
 ---
@@ -126,11 +128,35 @@ Key concepts to understand along the way:
 - [ ] Chunk 4: XML → `_xml` Bronze tables → add to the Silver union. New table: `supplies`.
 
 ### Phase 5: Orchestration (Lakeflow Jobs)
+
+**Progress (Dec 14):**
+- The UI job `bronze_ingestion_csv` (id `771401957786959`) uses a Git provider source on branch `dev`.
+- Its tasks are `copy_into` → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (a SQL query task, `bronze_ingestion_validation`, on the true branch).
+
+Done:
+- [x] Job parameters `catalog` and `schema`; Git source (the run records the commit hash).
+- [x] Retries, a timeout and a duration warning. The first run timed out: the timeout includes the serverless setup (~130–145 s in Standard mode), and `retry_on_timeout` = false, so there was no retry.
+- [x] Task value + If/else condition. The false branch leaves `validate_counts` **Excluded** and the run still succeeds.
+- [x] True branch forced by dropping `payers_csv`. COPY INTO's file history lives in the table, so it reloaded 20 rows.
+- [x] SQL query task (the first failure was "Query text can not be empty", because the query wasn't saved).
+
+Next session, start here:
+- [ ] **Step 5:** repair run 56712647939390 so only `validate_counts` reruns (if not done yet).
+- [ ] **Step 6:** add a file arrival trigger on `/Volumes/dev_healthcare/raw/landing/` (keep it paused); look at the scheduled and table update triggers.
+- [ ] **Step 7:**
+  - review run history and the matrix view;
+  - use **View as YAML** on the job (needed for `bundle deployment bind`);
+  - check max concurrent runs and queueing.
+- [ ] Housekeeping:
+  - set the `copy_into` timeout to 1800 s and the warning to 600 s (currently 300/120);
+  - check the notification email (`devesh.uddj@` may be a typo);
+  - drop `bronze.allergies_sparkwrite`.
+- [ ] Optional: move the validation SQL to a `.sql` file in Git (a SQL File task), so it is versioned and moves into the bundle with the job.
+- [ ] Then: `databricks bundle deployment bind` the job into the bundle → `catalog` variable + tst target → CI/CD.
+
+Later:
 - [ ] Job: release → Bronze → Silver → Gold pipeline, with task dependencies.
-- [ ] Task types: notebook, pipeline, SQL.
-- [ ] Retries, timeouts, an If/else condition task, a For each task over the file list, task values.
-- [ ] Triggers: scheduled, **file arrival** on `raw.landing`, table update.
-- [ ] Monitoring: run history, repair runs, failure notifications.
+- [ ] Task types: pipeline; a For each task over the file list.
 
 ### Phase 6: Governance (Unity Catalog)
 - [ ] Groups, `GRANT` / `REVOKE` on catalog, schema and table; Volume privileges.
