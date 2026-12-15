@@ -25,7 +25,7 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 | Chunks built in `dev_healthcare.raw.staging` | ✅ |
 | Chunks 1 and 2 released to `dev_healthcare.raw.landing/` | ✅ |
 | Bronze CSV tables (COPY INTO, chunks 1 and 2) | ✅ Dec 14 |
-| Lakeflow Job `bronze_ingestion_csv` (UI, steps 1–4) | ✅ Dec 14; steps 5–7 pending (see Phase 5) |
+| Lakeflow Job `bronze_ingestion_csv` (UI, steps 1–5) | ✅ Dec 14; steps 6–7 pending (see Phase 5) |
 | Silver / Gold | ⏳ |
 | CI/CD (GitHub Actions) | ⏳ design agreed, not built |
 
@@ -99,10 +99,10 @@ Key concepts to understand along the way:
 ## 5. Build phases and what each one teaches
 
 ### Phase 1: Bronze (chunk 1)
-- [ ] COPY INTO for the 18 CSV folders: one statement per file, then a loop over a list of file names.
-- [ ] Audit columns from `_metadata.file_path` and `current_timestamp()` (not `input_file_name()`, which Unity Catalog doesn't support).
+- [x] COPY INTO for the 18 CSV folders: one statement per file, then a loop over a list of file names (`02_bronze/03_copy_into`, schemaless tables + `mergeSchema`).
+- [x] Audit columns from `_metadata.file_path` and `current_timestamp()` (not `input_file_name()`, which Unity Catalog doesn't support).
 - [ ] Table and column comments.
-- [ ] Rerun and confirm 0 rows loaded the second time (idempotency).
+- [x] Rerun and confirm 0 rows loaded the second time (idempotency). Job reruns load 0 rows and create no new table versions.
 - [ ] Compare with CTAS + `read_files()`, which has no file tracking.
 
 ### Phase 2: Silver (chunk 1)
@@ -123,7 +123,7 @@ Key concepts to understand along the way:
 - [ ] Aggregates: top 10 patients by cost, monthly cost trend, cost by payer and county, 30-day readmissions (window functions), churn (no encounter in 6 months).
 
 ### Phase 4: Refreshes (chunks 2, 3, 4)
-- [ ] Chunk 2: rerun everything and verify incremental behaviour and new SCD2 versions.
+- [ ] Chunk 2: rerun everything and verify incremental behaviour and new SCD2 versions. *(Bronze done Dec 14: e.g. encounters 27,612 + 13,733; Silver/Gold pending.)*
 - [ ] Chunk 3: Auto Loader JSON → `_json` Bronze tables → add to the Silver union.
 - [ ] Chunk 4: XML → `_xml` Bronze tables → add to the Silver union. New table: `supplies`.
 
