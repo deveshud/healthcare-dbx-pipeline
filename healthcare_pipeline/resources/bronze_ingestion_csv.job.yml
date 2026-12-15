@@ -42,13 +42,13 @@ resources:
           run_if: ALL_SUCCESS
           sql_task:
             query:
-              query_id: 218070d1-d0f6-4081-bd7f-271affe5979b
+             query_id: 4f8bef0d-7ea3-4654-997e-23384d987ec9
             warehouse_id: 8b3b64dc2fea7bc6
           timeout_seconds: 0
           webhook_notifications: {}
       parameters:
         - name: catalog
-          default: dev_healthcare
+          default: ${var.catalog}
         - name: schema
           default: bronze
       email_notifications:
@@ -71,6 +71,6 @@ resources:
       timeout_seconds: 0
       trigger:
         file_arrival:
-          url: /Volumes/dev_healthcare/raw/landing/
+          url: /Volumes/${var.catalog}/raw/landing/
         pause_status: PAUSED
       webhook_notifications: {}
