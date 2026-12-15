@@ -141,7 +141,7 @@ Done:
 - [x] SQL query task (the first failure was "Query text can not be empty", because the query wasn't saved).
 
 Next session, start here:
-- [ ] **Step 5:** repair run 56712647939390 so only `validate_counts` reruns (if not done yet).
+- [x] **Step 5:** repair of run 56712647939390 reran only `validate_counts` (~12 s, same run ID). It failed because `payers_csv` had been dropped again: a repair uses the current data. The next full run (575254149187894) was fully green.
 - [ ] **Step 6:** add a file arrival trigger on `/Volumes/dev_healthcare/raw/landing/` (keep it paused); look at the scheduled and table update triggers.
 - [ ] **Step 7:**
   - review run history and the matrix view;
