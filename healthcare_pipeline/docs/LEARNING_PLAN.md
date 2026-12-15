@@ -11,23 +11,23 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 
 ---
 
-## 1. Current state (Dec 14, 2026)
+## 1. Current state (Dec 15, 2026)
 
 | Item | Status |
 |---|---|
 | GitHub repo `deveshud/healthcare-dbx-pipeline`, branches `dev`, `tst`, `prd` | ✅ |
 | Databricks Git folder `/Workspace/Repos/<you>/healthcare-dbx-pipeline` | ✅ |
-| Bundle skeleton `healthcare_pipeline/databricks.yml` (dev target only) | ✅ |
+| Bundle `healthcare_pipeline/databricks.yml`: `catalog` variable, `dev` + `tst` targets, environment tags | ✅ Dec 15 |
 | Catalogs `dev_healthcare`, `tst_healthcare`, `prd_healthcare` | ✅ |
 | Schemas `raw`, `bronze`, `silver`, `gold` in each catalog | ✅ |
 | Volumes `raw.source`, `raw.staging`, `raw.landing` (+ `raw.checkpoint` in the setup notebook) | ✅ |
-| Kaggle data in `dev_healthcare.raw.source` (18 CSVs) | ✅ dev only |
-| Chunks built in `dev_healthcare.raw.staging` | ✅ |
-| Chunks 1 and 2 released to `dev_healthcare.raw.landing/` | ✅ |
-| Bronze CSV tables (COPY INTO, chunks 1 and 2) | ✅ Dec 14 |
-| Lakeflow Job `bronze_ingestion_csv` (UI, steps 1–5) | ✅ Dec 14; steps 6–7 pending (see Phase 5) |
+| Kaggle data in `raw.source` (18 CSVs) | ✅ dev + tst (`02_dbx_raw_data_load` now has a `catalog` widget) |
+| Chunks built in `raw.staging` | ✅ dev + tst (identical file sizes) |
+| Chunks released to `raw.landing/` | ✅ dev: chunks 1 + 2; tst: chunk 1 |
+| Bronze CSV tables (COPY INTO) | ✅ dev: chunks 1 + 2 (Dec 14); tst: chunk 1 (Dec 15, counts match dev chunk 1) |
+| Lakeflow Job `bronze_ingestion_csv`, bundle-managed | ✅ dev job `771401957786959` (bound), tst job `216510830747324` (deployed) |
 | Silver / Gold | ⏳ |
-| CI/CD (GitHub Actions) | ⏳ design agreed, not built |
+| CI/CD (GitHub Actions) | ⏳ **next session** (see Phase 8) |
 
 ---
 
@@ -129,34 +129,36 @@ Key concepts to understand along the way:
 
 ### Phase 5: Orchestration (Lakeflow Jobs)
 
-**Progress (Dec 14):**
-- The UI job `bronze_ingestion_csv` (id `771401957786959`) uses a Git provider source on branch `dev`.
-- Its tasks are `copy_into` → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (a SQL query task, `bronze_ingestion_validation`, on the true branch).
+**Job `bronze_ingestion_csv`** (defined in `resources/bronze_ingestion_csv.job.yml`):
+- Tasks: `copy_into` (notebook) → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (SQL **file** task `src/notebooks/02_bronze/bronze_ingestion_validation.sql`, true branch only).
+- Job parameters `catalog` (= `${var.catalog}`) and `schema`; file arrival trigger on `/Volumes/${var.catalog}/raw/landing/` (paused).
+- Dev job `771401957786959` (bound from the UI job); tst job `216510830747324` (created by the first `deploy -t tst`).
 
-Done:
-- [x] Job parameters `catalog` and `schema`; Git source (the run records the commit hash).
-- [x] Retries, a timeout and a duration warning. The first run timed out: the timeout includes the serverless setup (~130–145 s in Standard mode), and `retry_on_timeout` = false, so there was no retry.
-- [x] Task value + If/else condition. The false branch leaves `validate_counts` **Excluded** and the run still succeeds.
-- [x] True branch forced by dropping `payers_csv`. COPY INTO's file history lives in the table, so it reloaded 20 rows.
-- [x] SQL query task (the first failure was "Query text can not be empty", because the query wasn't saved).
+Done (Dec 14–15):
+- [x] Job parameters; Git provider source (the run records the commit hash).
+- [x] Retries, timeout, duration warning. The timeout includes serverless setup (~130–155 s in Standard mode); `retry_on_timeout` is off by default, so a timeout is not retried.
+- [x] Task value + If/else condition. The branch not taken is **Excluded** and the run still succeeds (vs **Upstream failed** = run fails; **Skipped** = run never started).
+- [x] True branch forced by dropping a table: COPY INTO's file history lives in the table, so it reloads.
+- [x] Repair run: reruns only failed tasks + downstream, same run ID, uses the **current** job definition and data.
+- [x] Retries in action: a transient platform error on attempt 1, attempt 2 succeeded.
+- [x] File arrival trigger tested (run started by `FILE_ARRIVAL`; `PATTERN` ignored the test file).
+- [x] Run history / matrix view, View as YAML, max concurrent runs = 1 + queueing.
+- [x] Saved query → SQL **file** task (the saved query got trashed and broke the job; see the lessons below).
 
-Next session, start here:
-- [x] **Step 5:** repair of run 56712647939390 reran only `validate_counts` (~12 s, same run ID). It failed because `payers_csv` had been dropped again: a repair uses the current data. The next full run (575254149187894) was fully green.
-- [ ] **Step 6:** add a file arrival trigger on `/Volumes/dev_healthcare/raw/landing/` (keep it paused); look at the scheduled and table update triggers.
-- [ ] **Step 7:**
-  - review run history and the matrix view;
-  - use **View as YAML** on the job (needed for `bundle deployment bind`);
-  - check max concurrent runs and queueing.
-- [ ] Housekeeping:
-  - set the `copy_into` timeout to 1800 s and the warning to 600 s (currently 300/120);
-  - check the notification email (`devesh.uddj@` may be a typo);
-  - drop `bronze.allergies_sparkwrite`.
-- [ ] Optional: move the validation SQL to a `.sql` file in Git (a SQL File task), so it is versioned and moves into the bundle with the job.
-- [ ] Then: `databricks bundle deployment bind` the job into the bundle → `catalog` variable + tst target → CI/CD.
+Lessons learned:
+- A **saved query** is a workspace object the bundle doesn't own; the job only stores its ID. Deleting or recreating it breaks the job. A `.sql` file in the repo is versioned and deployed with the bundle.
+- **Job parameters are pushed down** to tasks that take key-value parameters (notebook widgets, SQL `:params`), so no task-level parameters are needed when the names match. A job parameter wins over a task parameter with the same name.
+- One job = one trigger (scheduled, file arrival, table update or continuous). To have two, add a second job with a **Run Job** task that calls the first.
+- Trigger settings: **Wait after last change** (wait until files stop arriving → one run per batch) vs **Minimum time between triggers** (at most one run per interval).
+
+Open items:
+- [ ] `copy_into` timeout to 1800 s and warning to 600 s **in the YAML** (still 600/300).
+- [ ] Notification email (`devesh.uddj@` may be a typo).
+- [ ] Optional: a `nightly` wrapper job (Run Job task + schedule).
 
 Later:
 - [ ] Job: release → Bronze → Silver → Gold pipeline, with task dependencies.
-- [ ] Task types: pipeline; a For each task over the file list.
+- [ ] Task types: pipeline; a For each task over the file list; table update trigger for Silver.
 
 ### Phase 6: Governance (Unity Catalog)
 - [ ] Groups, `GRANT` / `REVOKE` on catalog, schema and table; Volume privileges.
@@ -170,21 +172,38 @@ Later:
 - [ ] `spark.sql.shuffle.partitions`, broadcast joins, `EXPLAIN`, query profile.
 - [ ] Data skew and salting (conceptual: the exam's AQE skew question).
 
-### Phase 8: CI/CD
-Design agreed:
+### Phase 8: Bundles and CI/CD
 
-| Git branch | Bundle target | Catalog | Mode |
-|---|---|---|---|
-| `dev` | `dev` | `dev_healthcare` | development |
-| `tst` | `tst` | `tst_healthcare` | production |
-| `prd` | `prd` | `prd_healthcare` | production |
+| Git branch | Bundle target | Catalog | Mode | Status |
+|---|---|---|---|---|
+| `dev` | `dev` | `dev_healthcare` | development | ✅ deployed |
+| `tst` | `tst` | `tst_healthcare` | production | ✅ deployed (manually, from the Git folder) |
+| `prd` | `prd` | `prd_healthcare` | production | ⏳ |
 
-- [ ] A bundle variable `catalog`, overridden per target; notebooks read it from a job parameter widget (no hardcoded catalog names).
-- [ ] One workspace (Free Edition): environments are separated by catalog and by bundle `root_path`.
-- [ ] GitHub Actions: `ci.yml` (validate on PR) and `cd.yml` (deploy on merge, by branch).
-- [ ] Auth: start with a PAT in GitHub secrets; service principal later. Required reviewer on `prd`.
-- [ ] Branch protection on `dev`, `tst` and `prd`.
-- [ ] Setup job per catalog: tst/prd download their own data and build their own chunks.
+Done (Dec 15):
+- [x] `databricks bundle generate job --existing-job-id …` (run it from the **bundle root**, where `databricks.yml` lives).
+- [x] Cleaned the YAML: removed `git_source` / `parent_path`; relative `notebook_path: ../src/...`.
+- [x] `databricks bundle deployment bind bronze_ingestion_csv 771401957786959`: same job ID and run history, now UI-locked.
+- [x] Bundle variable `catalog` (default `dev_healthcare`, tst override `tst_healthcare`), used as `${var.catalog}`.
+- [x] `tst` target: `mode: production` + explicit `workspace.root_path`.
+- [x] tst data set up by rerunning `02`, `11`, `12` with `catalog = tst_healthcare`.
+- [x] Tags in layers: `presets.tags.environment` per target; `workload: etl`, `layer: bronze` in the job YAML.
+
+Lessons learned:
+- `${...}` is resolved by the **bundle CLI at deploy time**; `{{...}}` by the **Jobs service at run time**.
+- Variable priority: `--var` → `BUNDLE_VAR_<name>` → target override → `default`. **Lookup** variables resolve IDs by name (warehouse, query, cluster…).
+- **Development mode:** `[dev <user>]` prefix + `dev: <user>` tag; pauses triggers unless `pause_status` is set explicitly; deploying from the workspace uses **source-linked deployment** (the job runs the live Git folder files, nothing copied).
+- **Production mode:** no prefix; files **copied** to `root_path/files` (a fixed snapshot); needs `workspace.root_path`.
+- `tags` on a target must sit under `presets:` (`targets.<t>.tags` is an unknown field).
+- **There is one source:** `deploy -t <target>` reads whatever is in the folder you run it from. tst currently gets whatever is in your Git folder, so CI/CD must deploy tst/prd from their own branches.
+
+Next session:
+- [ ] Design: feature → PR → `dev` → PR → `tst` → PR → `prd`; validate on PR, deploy on merge.
+- [ ] `prd` target + prd data (same setup notebooks with `catalog = prd_healthcare`).
+- [ ] GitHub Actions: `ci.yml` (`bundle validate` on PR) and `cd.yml` (deploy `tst` / `prd` on merge to that branch).
+- [ ] Auth: a PAT in GitHub secrets; service principal later. Required reviewer on `prd`.
+- [ ] Branch protection on `dev`, `tst` and `prd` (no direct pushes; the last commits went straight to `dev`).
+- [ ] Optional: replace the hardcoded `warehouse_id` with a lookup variable.
 
 ---
 
