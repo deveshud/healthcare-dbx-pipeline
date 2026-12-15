@@ -19,6 +19,9 @@ targets:
     default: true
     workspace:
       host: https://dbc-f1f048d0-44aa.cloud.databricks.com # TODO: your workspace URL
+    presets:
+      tags:
+        environment: dev
   
   tst:
     mode: production
@@ -27,5 +30,8 @@ targets:
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
     variables:
       catalog: tst_healthcare
+    presets:
+      tags:
+        environment: tst
         
   # TODO: add tst and prd targets once dev deploys cleanly.

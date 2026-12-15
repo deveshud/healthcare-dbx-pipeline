@@ -41,8 +41,8 @@ resources:
           email_notifications: {}
           run_if: ALL_SUCCESS
           sql_task:
-            query:
-             query_id: 4f8bef0d-7ea3-4654-997e-23384d987ec9
+            file:
+              path: ../src/notebooks/02_bronze/bronze_ingestion_validation.sql
             warehouse_id: 8b3b64dc2fea7bc6
           timeout_seconds: 0
           webhook_notifications: {}
@@ -74,3 +74,6 @@ resources:
           url: /Volumes/${var.catalog}/raw/landing/
         pause_status: PAUSED
       webhook_notifications: {}
+      tags:
+        workload: etl
+        layer: bronze
