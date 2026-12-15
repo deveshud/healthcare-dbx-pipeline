@@ -1,0 +1,76 @@
+resources:
+  jobs:
+    bronze_ingestion_csv:
+      name: bronze_ingestion_csv
+      tasks:
+        - task_key: copy_into
+          disable_auto_optimization: true
+          disabled: false
+          email_notifications: {}
+          environment_key: Default
+          health:
+            rules:
+              - metric: RUN_DURATION_SECONDS
+                op: GREATER_THAN
+                value: 300
+          max_retries: 2
+          min_retry_interval_millis: 0
+          notebook_task:
+            notebook_path: ../src/notebooks/02_bronze/03_copy_into.ipynb
+          retry_on_timeout: false
+          run_if: ALL_SUCCESS
+          timeout_seconds: 600
+          webhook_notifications: {}
+        - task_key: has_new_data
+          depends_on:
+            - task_key: copy_into
+          condition_task:
+            left: '{{tasks.copy_into.values.total_inserted_rows}}'
+            op: GREATER_THAN
+            right: "0"
+          disabled: false
+          email_notifications: {}
+          run_if: ALL_SUCCESS
+          timeout_seconds: 0
+          webhook_notifications: {}
+        - task_key: validate_counts
+          depends_on:
+            - outcome: "true"
+              task_key: has_new_data
+          disabled: false
+          email_notifications: {}
+          run_if: ALL_SUCCESS
+          sql_task:
+            query:
+              query_id: 218070d1-d0f6-4081-bd7f-271affe5979b
+            warehouse_id: 8b3b64dc2fea7bc6
+          timeout_seconds: 0
+          webhook_notifications: {}
+      parameters:
+        - name: catalog
+          default: dev_healthcare
+        - name: schema
+          default: bronze
+      email_notifications:
+        no_alert_for_skipped_runs: true
+        on_failure:
+          - devesh.uddj@gmail.com
+        on_success:
+          - devesh.uddj@gmail.com
+      environments:
+        - environment_key: Default
+          spec:
+            environment_version: "6"
+      max_concurrent_runs: 1
+      notification_settings:
+        no_alert_for_canceled_runs: true
+        no_alert_for_skipped_runs: true
+      performance_target: STANDARD
+      queue:
+        enabled: true
+      timeout_seconds: 0
+      trigger:
+        file_arrival:
+          url: /Volumes/dev_healthcare/raw/landing/
+        pause_status: PAUSED
+      webhook_notifications: {}
