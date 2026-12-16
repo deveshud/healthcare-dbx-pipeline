@@ -72,7 +72,7 @@ resources:
       trigger:
         file_arrival:
           url: /Volumes/${var.catalog}/raw/landing/
-        pause_status: PAUSED
+        pause_status: ${var.trigger_status}
       webhook_notifications: {}
       tags:
         workload: etl
