@@ -7,6 +7,10 @@ on:
     branches: [dev]                # direct push / merge to dev
   workflow_dispatch:               # adds a "Run workflow" button for manual tests
 
+permissions:
+  contents: read
+
+
 jobs:
   validate:
     runs-on: ubuntu-latest         # GitHub-hosted Linux runner (free for public repos)
