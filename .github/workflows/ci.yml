@@ -10,7 +10,6 @@ on:
 permissions:
   contents: read
 
-
 jobs:
   validate:
     runs-on: ubuntu-latest         # GitHub-hosted Linux runner (free for public repos)
