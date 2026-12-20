@@ -1,0 +1,42 @@
+name: CD
+
+on:
+  push:
+    branches: [tst, prd]           # a merged PR into tst/prd is a push
+  workflow_dispatch:               # manual re-deploy button
+
+permissions:
+  contents: read
+
+concurrency:                       # never two deploys to the same env at once
+  group: cd-${{ github.ref_name }}
+  cancel-in-progress: false        # finish the running deploy, queue the next
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}   # tst or prd -> prd waits for approval
+
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      TARGET: ${{ github.ref_name }}
+
+    defaults:
+      run:
+        working-directory: healthcare_pipeline
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+
+      - name: Validate
+        run: databricks bundle validate -t "$TARGET"
+
+      - name: Deploy
+        run: databricks bundle deploy -t "$TARGET"
+
+      - name: Smoke test (tst only)
+        if: github.ref_name == 'tst'
+        run: databricks bundle run -t tst bronze_ingestion_csv
