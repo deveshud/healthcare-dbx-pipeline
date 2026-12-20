@@ -37,3 +37,20 @@ jobs:
 
       - name: Validate bundle
         run: databricks bundle validate -t ${{ steps.target.outputs.name }}
+  
+  branch-policy:
+    if: github.event_name == 'pull_request'   # only PRs have a source branch
+    runs-on: ubuntu-latest
+    env:
+      BASE: ${{ github.base_ref }}   # branch the PR goes INTO
+      HEAD: ${{ github.head_ref }}   # branch the PR comes FROM
+    steps:
+      - name: Check allowed source branch
+        run: |
+          echo "PR: $HEAD -> $BASE"
+          case "$BASE" in
+            dev) [[ "$HEAD" =~ ^(feature|bugfix|hotfix)/ ]] ;;
+            tst) [[ "$HEAD" == "dev" || "$HEAD" =~ ^hotfix/ ]] ;;
+            prd) [[ "$HEAD" == "tst" || "$HEAD" =~ ^hotfix/ ]] ;;
+            *)   true ;;
+          esac || { echo "::error::PRs from '$HEAD' into '$BASE' are not allowed"; exit 1; }
