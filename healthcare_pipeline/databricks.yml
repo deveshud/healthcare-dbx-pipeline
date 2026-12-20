@@ -1,0 +1,63 @@
+# Bundle skeleton for healthcare_pipeline.
+# Docs: https://docs.databricks.com/dev-tools/bundles/index.html
+
+bundle:
+  name: healthcare_pipeline
+
+# Every .yml in resources/ (jobs, pipelines, ...) is merged into this bundle.
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity catalog for this environment
+    default: dev_healthcare
+  service_principal:
+    description: service principal variable
+    default: cba2a890-d6d8-4f46-8afd-0c60b5b69420
+  trigger_status:
+    default: PAUSED
+
+permissions:
+    - service_principal_name: ${var.service_principal}
+      level: CAN_MANAGE
+    - user_name: devesh.ud@gmail.com
+      level: CAN_MANAGE
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-f1f048d0-44aa.cloud.databricks.com # TODO: your workspace URL
+    presets:
+      tags:
+        environment: dev
+
+  tst:
+    mode: production
+    workspace:
+      host: https://dbc-f1f048d0-44aa.cloud.databricks.com
+      root_path: /Workspace/Users/${var.service_principal}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: tst_healthcare
+    presets:
+      tags:
+        environment: tst
+    run_as:
+      service_principal_name: ${var.service_principal}
+
+  prd:
+    mode: production
+    workspace:
+      host: https://dbc-f1f048d0-44aa.cloud.databricks.com
+      root_path: /Workspace/Users/${var.service_principal}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: prd_healthcare
+      trigger_status: UNPAUSED
+    presets:
+      tags:
+        environment: prd
+    run_as:
+      service_principal_name: ${var.service_principal}
+        
