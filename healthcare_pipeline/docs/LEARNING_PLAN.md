@@ -6,28 +6,29 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 **Working rules**
 - Development and testing happen in the **Databricks Free Edition UI** (serverless only). Code is committed from the Databricks Git folder.
 - **Ideas first, then code.** Each step starts with the design discussion.
-- **Keep it simple.** No control tables, frameworks or extras unless a later step actually depends on them.
-- Claude reviews the repo for gaps; it does not write the learning parts.
+- **Keep it simple.** No control tables or extras unless a later step actually depends on them. Exception (Dec 20): a small **config dict** that drives the SDP Silver tables, because 14 more tables would otherwise be copy-paste.
+- Claude guides and reviews; it writes code only when asked.
 
 ---
 
-## 1. Current state (Dec 15, 2026)
+## 1. Current state (Dec 20, 2026)
 
 | Item | Status |
 |---|---|
-| GitHub repo `deveshud/healthcare-dbx-pipeline`, branches `dev`, `tst`, `prd` | ✅ |
+| GitHub repo `deveshud/healthcare-dbx-pipeline` (public), branches `dev` (default), `tst`, `prd` | ✅ |
 | Databricks Git folder `/Workspace/Repos/<you>/healthcare-dbx-pipeline` | ✅ |
-| Bundle `healthcare_pipeline/databricks.yml`: `catalog` variable, `dev` + `tst` targets, environment tags | ✅ Dec 15 |
+| Bundle `healthcare_pipeline/databricks.yml`: `dev` / `tst` / `prd` targets, variables `catalog`, `service_principal`, `trigger_status`, top-level `permissions` | ✅ Dec 16 |
 | Catalogs `dev_healthcare`, `tst_healthcare`, `prd_healthcare` | ✅ |
 | Schemas `raw`, `bronze`, `silver`, `gold` in each catalog | ✅ |
 | Volumes `raw.source`, `raw.staging`, `raw.landing` (+ `raw.checkpoint` in the setup notebook) | ✅ |
-| Kaggle data in `raw.source` (18 CSVs) | ✅ dev + tst (`02_dbx_raw_data_load` now has a `catalog` widget) |
-| Chunks built in `raw.staging` | ✅ dev + tst (identical file sizes) |
-| Chunks released to `raw.landing/` | ✅ dev: chunks 1 + 2; tst: chunk 1 |
-| Bronze CSV tables (COPY INTO) | ✅ dev: chunks 1 + 2 (Dec 14); tst: chunk 1 (Dec 15, counts match dev chunk 1) |
-| Lakeflow Job `bronze_ingestion_csv`, bundle-managed | ✅ dev job `771401957786959` (bound), tst job `216510830747324` (deployed) |
-| Silver / Gold | ⏳ |
-| CI/CD (GitHub Actions) | ⏳ **next session** (see Phase 8) |
+| Kaggle data in `raw.source` (18 CSVs), chunks built in `raw.staging` | ✅ dev + tst + prd |
+| Chunks released to `raw.landing/` | ✅ dev: chunks 1 + 2; tst: chunk 1; prd: chunk 1 |
+| Bronze CSV tables (COPY INTO) | ✅ dev: chunks 1 + 2; tst + prd: chunk 1 (all 18 prd counts = tst) |
+| Bronze table + audit column comments (`add_comments` job task) | ✅ dev (Dec 20); tst/prd on the next promotion |
+| Lakeflow Job `bronze_ingestion_csv`, bundle-managed | ✅ dev `771401957786959` (bound); tst `579633573457760` and prd `965324681018714`, both deployed, owned and run by the service principal |
+| CI/CD (GitHub Actions + rulesets + environments) | ✅ Dec 16–20 (see Phase 8 and `docs/CICD_REFERENCE.md`) |
+| Silver | 🟡 dev: `silver.patients` (hand-written) ✅; 6 more tables via SDP **next session** |
+| Gold | ⏳ |
 
 ---
 
@@ -87,7 +88,8 @@ Full details: **`healthcare_pipeline/src/notebooks/01_setup/README.md`**.
 | CSV, chunks 1 + 2 | **COPY INTO**, one statement per file with a pattern over `chunk_*_csv/<file>/` | Idempotent batch loads; rerunning picks up only new files |
 | JSON, chunk 3 | **Auto Loader** in a notebook, `trigger(availableNow=True)`, checkpoint in `raw.checkpoint` | Streaming ingestion, checkpoints, schema inference and evolution, `_rescued_data` |
 | XML, chunk 4 | **`spark.read.format("xml")`** + write | Batch read and write with no file tracking; you handle reruns yourself |
-| Gold | **Declarative pipeline** (Lakeflow) | Streaming tables, materialized views, expectations, AUTO CDC |
+| Silver: patients | **Hand-written SQL** (temp views + MERGE) | MERGE, `QUALIFY`, quarantine, constraints, Delta operations |
+| Silver: other tables + Gold | **Declarative pipeline** (Lakeflow SDP), config-driven | Streaming tables, materialized views, expectations, AUTO CDC |
 
 Key concepts to understand along the way:
 - Lakeflow Connect **standard** connectors (files: COPY INTO, Auto Loader, `read_files`) vs **managed** connectors (SaaS and databases).
@@ -99,24 +101,53 @@ Key concepts to understand along the way:
 ## 5. Build phases and what each one teaches
 
 ### Phase 1: Bronze (chunk 1)
-- [x] COPY INTO for the 18 CSV folders: one statement per file, then a loop over a list of file names (`02_bronze/03_copy_into`, schemaless tables + `mergeSchema`).
+- [x] COPY INTO for the 18 CSV folders: one statement per file, then a loop over a list of file names (`02_bronze/01_copy_into`, schemaless tables + `mergeSchema`).
 - [x] Audit columns from `_metadata.file_path` and `current_timestamp()` (not `input_file_name()`, which Unity Catalog doesn't support).
-- [ ] Table and column comments.
+- [x] Table and column comments (Dec 20): `01_setup/03_comments`, run as job task `add_comments`. Only `*_csv` tables; a comment is applied only when it differs, because every `COMMENT ON` / `ALTER COLUMN` writes a new Delta version.
 - [x] Rerun and confirm 0 rows loaded the second time (idempotency). Job reruns load 0 rows and create no new table versions.
-- [ ] Compare with CTAS + `read_files()`, which has no file tracking.
+- [x] Compare with CTAS + `read_files()` (Dec 20, scratch `00_analysis/ctas`).
 
-### Phase 2: Silver (chunk 1)
-- [ ] Cast types (`try_cast`, `to_date`, `to_timestamp`), trim, standardize column names to snake_case.
-- [ ] Deduplicate: `dropDuplicates`, `ROW_NUMBER()` window, `QUALIFY`. Use a row hash for files without a key.
-- [ ] Rows that fail rules go to a quarantine table.
-- [ ] Python UDF vs Pandas UDF vs built-in functions (header standardization).
-- [ ] MERGE INTO for upserts.
-- [ ] Delta: `DESCRIBE HISTORY`, time travel, `RESTORE`, `VACUUM`, Change Data Feed.
-- [ ] `NOT NULL` / `CHECK` constraints (enforced) vs PK/FK constraints (informational only).
+Lessons learned (Phase 1):
+- `read_files()` **infers types** for CSV; COPY INTO into a schemaless table without `inferSchema` keeps everything STRING. CTAS just stores what the SELECT returns.
+- `read_files` adds `_rescued_data`: values that don't fit the schema (type mismatch, extra column, case mismatch), as JSON.
+- CTAS reloads everything on each run (a full overwrite: bytes removed = bytes added). `CREATE OR REPLACE` **keeps** history; `DROP` + `CREATE` loses it.
+- Incremental `read_files` = `CREATE STREAMING TABLE ... FROM STREAM read_files(...)` (Auto Loader).
+- Comments need table ownership or `MODIFY`; in prd the service principal owns the tables, so comments must be applied by the job.
+
+### Phase 2: Silver
+Scope (decided Dec 20): build Silver for what **Gold needs**: patients, encounters, claims, claims_transactions, providers, organizations, payers, plus observations (the keyless table, for the row hash / UDF exercise). The other 10 tables are a stretch goal (one config entry each).
+
+**Done: `silver.patients`**, hand-written in `03_silver/01_patients_silver` (dev, Dec 20):
+`bronze.patients_csv` → `patients_typed` (rename, `nullif(trim())`, `try_cast`) → `patients_checked` (`dq_reason` CASE rules) → `silver.patients_quarantine` (`INSERT OVERWRITE`) / `patients_valid` → `patients_latest` (`QUALIFY ROW_NUMBER()` per id by `snapshot_date DESC, ingested_at DESC` + `row_hash`) → `MERGE` into `silver.patients` (1,112 rows) → constraints.
+- [x] Cast types (`try_cast`), trim, snake_case. ZIP and FIPS stay STRING; money is `DECIMAL(18,2)`.
+- [x] Deduplicate with `ROW_NUMBER()` + `QUALIFY` (2,167 Bronze rows → 1,112 patients).
+- [x] Quarantine table, tested with 6 dummy Bronze rows (one per rule), then cleaned up.
+- [x] MERGE INTO: update only when `row_hash` differs **and** the snapshot is not older; `UPDATE SET *` / `INSERT *`.
+- [x] Delta: `DESCRIBE HISTORY`, `VERSION AS OF` / `@v`, `TIMESTAMP AS OF`, `RESTORE`, `VACUUM ... DRY RUN`, CDF with `table_changes()`.
+- [x] `CHECK` constraints `chk_death_after_birth`, `chk_gender` (enforced; a violating INSERT failed) and PK `patients_key` (informational).
+
+**Next session: SDP Silver, config-driven**
+- [ ] `src/pipelines/silver/config.py`: one dict entry per table: `source`, `keys` (or `None` → row hash), `sequence_by`, `rules`, `types` (overrides only; default types by column-name convention).
+- [ ] `silver_tables.py`: loop over the config; streaming table from Bronze (`STREAM`, append-only) → expectations → `AUTO CDC` (SCD1). Pass the config into the table function as an argument (Python late binding).
+- [ ] Quarantine pattern: the same `rules` drive `expect_all_or_drop` on `silver.x` and a `silver.x_quarantine` table (`WHERE NOT (all rules)`). Expectation metrics in the event log (`event_log()`), optional SQL alert.
+- [ ] encounters first, then claims, claims_transactions, providers, organizations, payers.
+- [ ] observations: `dropDuplicates` vs row hash; Python UDF vs Pandas UDF vs built-in **on a value** (UDFs work on values, not on column names).
+
+Lessons learned (Phase 2):
+- Serverless runs in **ANSI mode**: `cast('abc' AS INT)` fails the query; `try_cast` returns NULL. Comparing raw vs cast values finds bad rows.
+- `count(DISTINCT *)` skips rows with **any** NULL column, so it undercounts. Use a row hash to count duplicates.
+- Patient snapshots are **full** (chunk 2 = all 1,055 chunk 1 patients + 57 new). Order by business time (`snapshot_date`), not load time.
+- The row hash must cover **business columns only**. With `snapshot_date` in it, every snapshot would look like a change. `to_json(struct(...))` keeps column names, so NULLs in different positions can't collide (unlike `concat_ws`).
+- A temp view is a stored query, recomputed on every read; a table changes only when written. The quarantine stayed at 6 rows until `INSERT OVERWRITE` ran again.
+- A MERGE with no changes **still adds a version** (0 rows).
+- `CHECK` constraints live in the Delta log (`delta.constraints.*`, enforced); PK/FK live in Unity Catalog (informational, not in `DESCRIBE HISTORY`). CHECK expressions must be deterministic (no `current_date()`).
+- Predictive optimization ran `OPTIMIZE` on its own after a DELETE (`clusterByAuto = true`). It doesn't appear in CDF (`dataChange = false`).
+- `RESTORE` adds a new version; history is kept. In CDF it shows as file-level **delete + insert** (592 + 1,112), not as "520 rows back". Gold readers of CDF must handle this.
+- SDP expectations (warn / drop / fail) don't keep dropped rows. Quarantine is a **pattern**, not a built-in action.
 
 ### Phase 3: Gold (chunk 1)
 - [ ] Star schema: `fact_encounter`, `fact_claim_line`, `dim_patient`, `dim_provider`, `dim_organization`, `dim_payer`, `dim_date`.
-- [ ] SCD2 dimensions. Because the dimensions arrive as **snapshots**, the natural fit is **AUTO CDC FROM SNAPSHOT** in a declarative pipeline. Also build one dimension with a hand-written MERGE to compare.
+- [ ] SCD2 dimensions. Because the dimensions arrive as **snapshots**, the natural fit is **AUTO CDC FROM SNAPSHOT** in a declarative pipeline (same pipeline as the SDP Silver tables). A key missing from a snapshot is treated as deleted. Compare with the hand-written MERGE in `silver.patients`.
 - [ ] Surrogate keys: IDENTITY column vs hash key (and why not `monotonically_increasing_id`).
 - [ ] Point-in-time join from facts to the SCD2 dimensions.
 - [ ] Gold objects: one of each type (table, streaming table, materialized view, view).
@@ -130,9 +161,9 @@ Key concepts to understand along the way:
 ### Phase 5: Orchestration (Lakeflow Jobs)
 
 **Job `bronze_ingestion_csv`** (defined in `resources/bronze_ingestion_csv.job.yml`):
-- Tasks: `copy_into` (notebook) → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (SQL **file** task `src/notebooks/02_bronze/bronze_ingestion_validation.sql`, true branch only).
-- Job parameters `catalog` (= `${var.catalog}`) and `schema`; file arrival trigger on `/Volumes/${var.catalog}/raw/landing/` (paused).
-- Dev job `771401957786959` (bound from the UI job); tst job `216510830747324` (created by the first `deploy -t tst`).
+- Tasks: `copy_into` (notebook) → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (SQL **file** task `src/notebooks/02_bronze/bronze_ingestion_validation.sql`, true branch only). `add_comments` (notebook `01_setup/03_comments`) also runs after `copy_into` (Dec 20).
+- Job parameters `catalog` (= `${var.catalog}`) and `schema`; file arrival trigger on `/Volumes/${var.catalog}/raw/landing/`, `pause_status: ${var.trigger_status}` (PAUSED in dev/tst, UNPAUSED in prd).
+- Dev job `771401957786959` (bound from the UI job); tst job `579633573457760`; prd job `965324681018714` (first prd run: started by `FILE_ARRIVAL`, 252 s, all tasks succeeded).
 
 Done (Dec 14–15):
 - [x] Job parameters; Git provider source (the run records the commit hash).
@@ -157,7 +188,7 @@ Open items:
 - [ ] Optional: a `nightly` wrapper job (Run Job task + schedule).
 
 Later:
-- [ ] Job: release → Bronze → Silver → Gold pipeline, with task dependencies.
+- [ ] Job: release → Bronze → Silver → Gold pipeline, with task dependencies (Silver patients notebook + SDP pipeline task in the `has_new_data` true branch).
 - [ ] Task types: pipeline; a For each task over the file list; table update trigger for Silver.
 
 ### Phase 6: Governance (Unity Catalog)
@@ -177,8 +208,10 @@ Later:
 | Git branch | Bundle target | Catalog | Mode | Status |
 |---|---|---|---|---|
 | `dev` | `dev` | `dev_healthcare` | development | ✅ deployed |
-| `tst` | `tst` | `tst_healthcare` | production | ✅ deployed (manually, from the Git folder) |
-| `prd` | `prd` | `prd_healthcare` | production | ⏳ |
+| `tst` | `tst` | `tst_healthcare` | production | ✅ deployed by CD on merge (+ smoke run) |
+| `prd` | `prd` | `prd_healthcare` | production | ✅ deployed by CD on merge, after Environment approval |
+
+Quick reference with diagram: **`docs/CICD_REFERENCE.md`**.
 
 Done (Dec 15):
 - [x] `databricks bundle generate job --existing-job-id …` (run it from the **bundle root**, where `databricks.yml` lives).
@@ -197,13 +230,26 @@ Lessons learned:
 - `tags` on a target must sit under `presets:` (`targets.<t>.tags` is an unknown field).
 - **There is one source:** `deploy -t <target>` reads whatever is in the folder you run it from. tst currently gets whatever is in your Git folder, so CI/CD must deploy tst/prd from their own branches.
 
-Next session:
-- [ ] Design: feature → PR → `dev` → PR → `tst` → PR → `prd`; validate on PR, deploy on merge.
-- [ ] `prd` target + prd data (same setup notebooks with `catalog = prd_healthcare`).
-- [ ] GitHub Actions: `ci.yml` (`bundle validate` on PR) and `cd.yml` (deploy `tst` / `prd` on merge to that branch).
-- [ ] Auth: a PAT in GitHub secrets; service principal later. Required reviewer on `prd`.
-- [ ] Branch protection on `dev`, `tst` and `prd` (no direct pushes; the last commits went straight to `dev`).
-- [ ] Optional: replace the hardcoded `warehouse_id` with a lookup variable.
+Done (Dec 16–20):
+- [x] Service principal `sp-job-execute` with an OAuth M2M secret (90 days) in GitHub secrets `DATABRICKS_HOST` / `CLIENT_ID` / `CLIENT_SECRET`.
+- [x] tst/prd: fixed `root_path` in the service principal's home, `run_as` the service principal, top-level `permissions`, `trigger_status` variable.
+- [x] `ci.yml`: `validate` (bundle validate against the PR's target branch) + `branch-policy` (allowed source branches); `permissions: contents: read`.
+- [x] `cd.yml`: on push to `tst` / `prd`: validate → deploy (→ smoke run in tst); `concurrency`; `environment:` approval gate for prd.
+- [x] Rulesets: `dev` (PR required, squash or merge, required checks, CodeQL code scanning) and `tst-prd` (PR required, merge commit only, branch up to date). Negative tests: direct push rejected; wrong source branch fails `branch-policy`.
+- [x] Branching: `feature/*`, `bugfix/*` from dev; `hotfix/*` from prd, merged back to tst and dev.
+- [x] prd data set up (chunk 1); `GRANT USE CATALOG, USE SCHEMA, SELECT ON CATALOG prd_healthcare` to the user.
+
+Lessons learned (Dec 16–20):
+- The job creator becomes its owner; only an admin can change the owner. Fixed with `databricks permissions set` (replaces the list: exactly one `IS_OWNER`) rather than `update` (merges).
+- Owning a catalog doesn't grant `SELECT` on tables owned by someone else; workspace admin ≠ data access.
+- A ruleset target is one pattern per branch (`tst, prd` in one field matched nothing).
+- An Environment reviewer must be **saved**, and admin bypass turned off, or prd deploys without approval.
+- GH007: commits must use the GitHub noreply email (or turn off "block command line pushes"). Databricks Git folder commits take the author email from the Databricks login.
+
+Next session (CI/CD):
+- [ ] Hotfix drill (`hotfix/*` from prd → PR to prd, tst, dev).
+- [ ] ruff + pytest as a required `test` check; pin `databricks/setup-cli`; `paths:` filter; newline at the end of `cd.yml`.
+- [ ] Optional: replace the hardcoded `warehouse_id` with a lookup variable. Rotate the service principal secret before it expires (~March 2027).
 
 ---
 
@@ -244,7 +290,7 @@ Topics not naturally covered by the project. Study these from the docs:
 ---
 
 ## 8. Spec items deliberately skipped
-- `ops` / control schema, run-log tables, metadata-driven config tables.
+- `ops` / control schema, run-log tables, metadata-driven config **tables**. (The SDP Silver tables use a config dict in code, reviewed through PRs; no control tables.)
 - Deliberate dirty data (injected duplicates, mixed date formats, null keys) and late-arriving claims. The source already has real duplicates and mixed date and timestamp formats.
 - **Currency normalization:** the data is USD only. Add a simulated second currency later only if wanted.
 
