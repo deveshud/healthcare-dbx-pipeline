@@ -1,0 +1,20 @@
+resources:
+  pipelines:
+    healthcare_gold:
+      name: healthcare_gold_${bundle.target}
+      libraries:
+        - glob:
+            include: ../src/pipelines/gold/transformations/**
+      catalog: ${var.catalog}
+      schema: gold
+      channel: CURRENT
+      continuous: false
+      event_log:
+        catalog: ${var.catalog}
+        name: healthcare_gold_event_log
+        schema: gold
+      root_path: ../src/pipelines/gold
+      serverless: true
+      tags:
+        workload: etl
+        layer: gold

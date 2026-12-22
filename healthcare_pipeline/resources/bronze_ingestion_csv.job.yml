@@ -51,7 +51,7 @@ resources:
           run_if: ALL_SUCCESS
           sql_task:
             file:
-              path: ../src/notebooks/02_bronze/bronze_ingestion_validation.sql
+              path: ../src/queries/bronze_ingestion_validation.sql
             warehouse_id: 8b3b64dc2fea7bc6
           timeout_seconds: 0
           webhook_notifications: {}
