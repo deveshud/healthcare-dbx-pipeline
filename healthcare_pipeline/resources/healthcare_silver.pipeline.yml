@@ -1,0 +1,19 @@
+resources:
+  pipelines:
+    healthcare_silver:
+      name: healthcare_silver
+      catalog: ${var.catalog}
+      schema: silver
+      root_path: ../src/pipelines/silver
+      libraries:
+        - glob:
+            include: ../src/pipelines/silver/transformations/**
+      serverless: true
+      continuous: false
+      event_log:
+        catalog: ${var.catalog}
+        schema: silver
+        name: healthcare_silver_event_log
+      tags:
+        workload: etl
+        layer: silver
