@@ -89,6 +89,8 @@ resources:
           default: ${var.catalog}
         - name: schema
           default: bronze
+        - name: force_run
+          default: "false"
       email_notifications:
         no_alert_for_skipped_runs: true
         on_failure:
