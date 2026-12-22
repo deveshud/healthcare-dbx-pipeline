@@ -64,6 +64,8 @@ SILVER_TABLES = {
             "lat": "double", "lon": "double",
             "utilization": "int", "snapshot_date": "date",
         },
+        "scd_type": 2,
+        "history_columns": ["organization", "name", "speciality", "address", "city", "state", "zip", "lat", "lon"],
         "rules": {
             "valid_id":       "id IS NOT NULL",
             "valid_snapshot": "snapshot_date IS NOT NULL",
@@ -76,6 +78,8 @@ SILVER_TABLES = {
             "lat": "double", "lon": "double", "revenue": "decimal(18,2)",
             "utilization": "int", "snapshot_date": "date",
         },
+        "scd_type": 2,
+        "history_columns": ["name", "address", "city", "state", "zip", "lat", "lon", "phone"],
         "rules": {
             "valid_id":       "id IS NOT NULL",
             "valid_snapshot": "snapshot_date IS NOT NULL",
@@ -95,6 +99,8 @@ SILVER_TABLES = {
             "unique_customers": "int", "member_months": "int",
             "snapshot_date": "date",
         },
+        "scd_type": 2,
+        "history_columns": ["name", "ownership", "address", "city", "state_headquartered", "zip", "phone"],
         "rules": {
             "valid_id":       "id IS NOT NULL",
             "valid_snapshot": "snapshot_date IS NOT NULL",
@@ -205,5 +211,24 @@ SILVER_TABLES = {
             "valid_start":      "start IS NOT NULL",
             "stop_after_start": "stop IS NULL OR stop >= start",
         },
+    },
+    "patients": {
+        "keys": ["id"],
+        "sequence_by": ["snapshot_date", "ingested_at"],
+        "types": {
+            "birthdate": "date", "deathdate": "date",
+            "lat": "double", "lon": "double",
+            "healthcare_expenses": "decimal(18,2)", "healthcare_coverage": "decimal(18,2)",
+            "income": "int", "snapshot_date": "date",
+        },
+        "rules": {
+            "valid_id":            "id IS NOT NULL",
+            "valid_snapshot":      "snapshot_date IS NOT NULL",
+            "valid_birthdate":     "birthdate IS NOT NULL AND birthdate <= snapshot_date",
+            "death_after_birth":   "deathdate IS NULL OR deathdate >= birthdate",
+            "valid_gender":        "gender IN ('M', 'F')",
+        },
+        "scd_type": 2,
+        "history_columns": ["address", "city", "county", "zip", "lat", "lon", "marital", "income", "last", "deathdate"],
     },
 }

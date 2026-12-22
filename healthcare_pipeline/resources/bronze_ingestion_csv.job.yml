@@ -1,7 +1,7 @@
 resources:
   jobs:
     bronze_ingestion_csv:
-      name: bronze_ingestion_csv
+      name: bronze_ingestion_csv_${bundle.target}
       tasks:
         - task_key: copy_into
           disable_auto_optimization: true
