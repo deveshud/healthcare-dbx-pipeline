@@ -52,7 +52,8 @@ def build_silver_table(name, cfg):
         source=f"{name}_clean",
         keys=cfg["keys"] or ["row_hash"],
         sequence_by=F.struct(*cfg["sequence_by"]),
-        stored_as_scd_type=1,
+        stored_as_scd_type=cfg.get("scd_type", 1),
+        track_history_column_list=cfg.get("history_columns"),
     )
 
     # --- quarantine: same rules, inverted ---
