@@ -1,7 +1,7 @@
 resources:
   pipelines:
     healthcare_silver:
-      name: healthcare_silver
+      name: healthcare_silver_${bundle.target}
       catalog: ${var.catalog}
       schema: silver
       root_path: ../src/pipelines/silver
