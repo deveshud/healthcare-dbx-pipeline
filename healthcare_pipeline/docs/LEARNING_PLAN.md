@@ -6,12 +6,12 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 **Working rules**
 - Development and testing happen in the **Databricks Free Edition UI** (serverless only). Code is committed from the Databricks Git folder.
 - **Ideas first, then code.** Each step starts with the design discussion.
-- **Keep it simple.** No control tables or extras unless a later step actually depends on them. Exception (Dec 20): a small **config dict** that drives the SDP Silver tables, because 14 more tables would otherwise be copy-paste.
+- **Keep it simple.** No control tables or extras unless a later step actually depends on them. Exception (Dec 20): a small **config dict** that drives the SDP Silver tables (and the Gold dimensions), because the tables would otherwise be copy-paste.
 - Claude guides and reviews; it writes code only when asked.
 
 ---
 
-## 1. Current state (Dec 20, 2026)
+## 1. Current state (Dec 23, 2026)
 
 | Item | Status |
 |---|---|
@@ -24,11 +24,13 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 | Kaggle data in `raw.source` (18 CSVs), chunks built in `raw.staging` | ✅ dev + tst + prd |
 | Chunks released to `raw.landing/` | ✅ dev: chunks 1 + 2; tst: chunk 1; prd: chunk 1 |
 | Bronze CSV tables (COPY INTO) | ✅ dev: chunks 1 + 2; tst + prd: chunk 1 (all 18 prd counts = tst) |
-| Bronze table + audit column comments (`add_comments` job task) | ✅ dev (Dec 20); tst/prd on the next promotion |
-| Lakeflow Job `bronze_ingestion_csv`, bundle-managed | ✅ dev `771401957786959` (bound); tst `579633573457760` and prd `965324681018714`, both deployed, owned and run by the service principal |
+| Bronze table + audit column comments (`add_comments` job task) | ✅ dev, tst, prd |
+| Lakeflow Job `bronze_ingestion_csv_<target>`, bundle-managed: Bronze → Silver pipeline → Gold pipeline → Gold views | ✅ dev `771401957786959` (bound); tst `579633573457760` and prd `965324681018714`, both deployed, owned and run by the service principal |
+| Silver pipeline `healthcare_silver_<target>` (SDP, 17 tables, bundle-managed) | ✅ dev `da4948e5…`, tst `9b108f00…`, prd `005aa296…` |
+| Gold pipeline `healthcare_gold_<target>` (SDP, 10 materialized views, bundle-managed) | ✅ dev `3a7155d6…`, tst `ded3644f…`, prd `dd9ff891…` |
 | CI/CD (GitHub Actions + rulesets + environments) | ✅ Dec 16–20 (see Phase 8 and `docs/CICD_REFERENCE.md`) |
-| Silver | 🟡 dev: `silver.patients` (hand-written) ✅; 6 more tables via SDP **next session** |
-| Gold | ⏳ |
+| Silver | ✅ dev (chunks 1 + 2); tst being filled (Dec 23); prd: run the pipelines once |
+| Gold | ✅ dev; tst being filled (Dec 23); prd: run the pipelines once |
 
 ---
 
@@ -126,12 +128,34 @@ Scope (decided Dec 20): build Silver for what **Gold needs**: patients, encounte
 - [x] Delta: `DESCRIBE HISTORY`, `VERSION AS OF` / `@v`, `TIMESTAMP AS OF`, `RESTORE`, `VACUUM ... DRY RUN`, CDF with `table_changes()`.
 - [x] `CHECK` constraints `chk_death_after_birth`, `chk_gender` (enforced; a violating INSERT failed) and PK `patients_key` (informational).
 
-**Next session: SDP Silver, config-driven**
-- [ ] `src/pipelines/silver/config.py`: one dict entry per table: `source`, `keys` (or `None` → row hash), `sequence_by`, `rules`, `types` (overrides only; default types by column-name convention).
-- [ ] `silver_tables.py`: loop over the config; streaming table from Bronze (`STREAM`, append-only) → expectations → `AUTO CDC` (SCD1). Pass the config into the table function as an argument (Python late binding).
-- [ ] Quarantine pattern: the same `rules` drive `expect_all_or_drop` on `silver.x` and a `silver.x_quarantine` table (`WHERE NOT (all rules)`). Expectation metrics in the event log (`event_log()`), optional SQL alert.
-- [ ] encounters first, then claims, claims_transactions, providers, organizations, payers.
-- [ ] observations: `dropDuplicates` vs row hash; Python UDF vs Pandas UDF vs built-in **on a value** (UDFs work on values, not on column names).
+**Done (Dec 22): SDP Silver, config-driven** (`src/pipelines/silver/`, pipeline `healthcare_silver_<target>`)
+- [x] `config.py`: `SILVER_TABLES`, one entry per table: `keys` (or `None` → row hash), `sequence_by`, explicit `types` (the data contract), `rules`, optional `null_values`, `scd_type`, `history_columns`. 17 tables (`supplies` waits for chunk 4).
+- [x] `transformations/silver_tables.py`: `build_silver_table(name, cfg)` called in a loop (avoids Python late binding): `<name>_typed` view (`nullif(trim())`, `try_cast`) → `<name>_clean` view (`expect_all_or_drop`) → `create_streaming_table` + `create_auto_cdc_flow` → `<name>_quarantine` (same rules inverted, NULL-safe with `coalesce(rule, false)`, `failed_rules` array).
+- [x] Keyless tables: `row_hash = sha2(to_json(struct(business columns)))` as the key; `dropDuplicates(["row_hash"])` (observations: 11,030 duplicates removed).
+- [x] `claims_transactions.todate = 1970-01-01` is an epoch placeholder → `null_values` cleansing + selective full refresh (22,815 quarantined → 0).
+- [x] **SCD2 for the snapshot entities** (patients, providers, organizations, payers): `stored_as_scd_type=2` + `track_history_column_list`. `silver.patients` moved into the pipeline (the notebook's table was dropped; `01_patients_silver` is kept as a learning artifact only, **don't run it**). Result: 1,131 rows, 1,112 current, 19 patients with history (all 19 = deaths between the snapshots).
+- [x] The other 13 tables stay SCD1 (facts/events: 0 keys repeat across files).
+- [x] Event log published as `silver.healthcare_silver_event_log`; metrics in `details:flow_progress.metrics` / `data_quality`.
+- [ ] Skipped: the UDF comparison (Professional exam topic).
+
+Lessons learned (SDP, Dec 22):
+- `@dp.table` with a streaming read = streaming table; with a batch read = materialized view. `create_streaming_table` / `create_auto_cdc_flow` are plain calls, not decorators.
+- Two phases: **definition** (your code runs once to build the graph), then **execution**. Functions defined in a loop must get their config as an argument (`build_silver_table(name, cfg)`), or they all see the last loop value.
+- The pipeline **root folder** is on `sys.path` (that's how `from config import ...` works); every file in the source glob is loaded, so a stray sample file becomes part of the pipeline.
+- Dry run (`validate_only`) checks definitions only; nothing is written.
+- Refresh vs **full refresh** vs **selective full refresh** (resets only the chosen tables; **non-selected tables are not run at all**, so a new table isn't created). Changing a flow from SCD1 to SCD2 needs a full refresh of that table.
+- AUTO CDC needs one distinct row per key per sequence value; snapshots use `sequence_by struct(snapshot_date, ingested_at)` as a tie-breaker.
+- In SCD2, `__START_AT` / `__END_AT` take the **type of `sequence_by`**, here a STRUCT: use `__START_AT.snapshot_date`.
+- `track_history_column_list`: only those columns open a new version; changes to the others overwrite the current row (e.g. `healthcare_expenses`, `revenue`, `utilization`).
+- Key-based AUTO CDC does **not** detect deletes (a missing key is not a change row). Snapshot CDC infers deletes; key-based needs `apply_as_deletes`.
+- SCD2 records when a change was **observed** (the snapshot date), not when it happened (death on 2014-08-26, version starts 2015-11-01).
+- Expectations: NULL handling isn't documented, so rules are written NULL-safe. Dropped rows aren't kept anywhere; quarantine is a pattern.
+- A streaming `dropDuplicates` keeps state forever (`dropDuplicatesWithinWatermark` bounds it).
+- Never touch the `__materialization_*` tables; they're the internal storage of MVs and AUTO CDC targets.
+- CDF can't produce deletes or history that never happened in the table; it's a change log with retention, not a history store.
+
+Later (Silver):
+- [ ] **Delete reconciliation** for snapshot entities: compare current Silver keys with the latest complete Bronze snapshot. Either a derived `is_active_in_source` flag in Gold, or synthetic `DELETE` change rows + `apply_as_deletes`. Never UPDATE an AUTO CDC target by hand.
 
 Lessons learned (Phase 2):
 - Serverless runs in **ANSI mode**: `cast('abc' AS INT)` fails the query; `try_cast` returns NULL. Comparing raw vs cast values finds bad rows.
@@ -145,23 +169,39 @@ Lessons learned (Phase 2):
 - `RESTORE` adds a new version; history is kept. In CDF it shows as file-level **delete + insert** (592 + 1,112), not as "520 rows back". Gold readers of CDF must handle this.
 - SDP expectations (warn / drop / fail) don't keep dropped rows. Quarantine is a **pattern**, not a built-in action.
 
-### Phase 3: Gold (chunk 1)
-- [ ] Star schema: `fact_encounter`, `fact_claim_line`, `dim_patient`, `dim_provider`, `dim_organization`, `dim_payer`, `dim_date`.
-- [ ] SCD2 dimensions. Because the dimensions arrive as **snapshots**, the natural fit is **AUTO CDC FROM SNAPSHOT** in a declarative pipeline (same pipeline as the SDP Silver tables). A key missing from a snapshot is treated as deleted. Compare with the hand-written MERGE in `silver.patients`.
-- [ ] Surrogate keys: IDENTITY column vs hash key (and why not `monotonically_increasing_id`).
-- [ ] Point-in-time join from facts to the SCD2 dimensions.
-- [ ] Gold objects: one of each type (table, streaming table, materialized view, view).
-- [ ] Aggregates: top 10 patients by cost, monthly cost trend, cost by payer and county, 30-day readmissions (window functions), churn (no encounter in 6 months).
+### Phase 3: Gold (done Dec 22, dev)
+Separate pipeline `healthcare_gold_<target>` (`src/pipelines/gold/transformations/`), schema `gold`, event log `gold.healthcare_gold_event_log`. Gold reads **Silver only**; everything is a materialized view.
+- [x] Design change: first tried SCD2 in Gold with AUTO CDC FROM SNAPSHOT reading Bronze (a function returning one snapshot at a time). Dropped it because Gold would bypass Silver (duplicated typing, no quality rules). History now lives in Silver (SCD2), and Gold reshapes it.
+- [x] `dims.py`: `build_dim(name, cfg)` over a `DIMENSIONS` dict → `dim_patient` (1,131), `dim_provider` (837), `dim_organization` (837), `dim_payer` (10).
+  - `<dim>_sk = sha2(id || '||' || version start)`: one deterministic key per **version** (stable across full refreshes).
+  - `valid_from` = version start, except the **first version → 1900-01-01** (otherwise encounters before the first snapshot match nothing); `valid_to` = version end or **9999-12-31**; `is_current = __END_AT IS NULL`. Ranges have no gaps or overlaps.
+- [x] `dim_date.py`: `explode(sequence(1900-01-01, 2030-12-31, 1 day))`, `date_key` int `yyyyMMdd` (47,847 rows; encounters start in 1913).
+- [x] `facts.py`: `add_dim_key()` = point-in-time **left** join (`event_date >= valid_from AND event_date < valid_to`). `fact_encounter` (41,345; patient, provider, organization, payer keys; `duration_minutes`, `patient_cost`) and `fact_claim_line` (461,291; patient, provider keys). 0 NULL keys. 1,430 encounters correctly link to an older patient version.
+- [x] `aggregates.py`: `agg_monthly_cost`, `agg_cost_by_payer_county` (county as of the encounter), `agg_readmissions_30d` (`lead()` over `patient_id`, **not** `patient_sk`). Totals reconcile to the cent with `fact_encounter`.
+- [x] View `v_top10_patients_by_cost`: `src/queries/top_10_view.sql`, run by the job's `gold_views` SQL task (`USE CATALOG IDENTIFIER(:catalog)`; the view body can't contain parameters, it captures the current catalog/schema).
+- [ ] Skipped: churn aggregate.
+
+Lessons learned (Gold, Dec 22):
+- SCD2 dimension = many rows per entity; the **date range** picks the version valid when the fact happened. SCD1 = what is true now, no dates.
+- Surrogate keys: hash of (natural key, version start) ✅; IDENTITY not allowed on MVs and changes on rebuild; `monotonically_increasing_id()` ❌ (not deterministic).
+- Use `<` on `valid_to`, or an event on the boundary day matches two versions.
+- MV vs regular table: an MV is declarative (the pipeline orders dependencies, refreshes incrementally where it can, and does **NO_OP** when inputs are unchanged, as seen in `planning_information`), but it's **read-only** outside its pipeline. Regular tables are for when other processes must write (DML, GDPR deletes), custom MERGE logic, or dbt/notebook teams.
+- A streaming table needs an append-only source; Silver AUTO CDC targets get updated, so Gold can't stream them (`skipChangeCommits` would silently drop the changes). Options: MV (chosen), read the change data feed into another AUTO CDC flow, or AUTO CDC FROM SNAPSHOT with a **table** source (reads and diffs the whole table every run; good for sources with no change information).
+- Snowflaking: `dim_provider.organization` points to `dim_organization`.
+- Transaction facts: corrections are new rows (reversal + new entry) with the same dimension keys and a link to the original; role-playing dates (service vs posting).
+
+Later (Gold):
+- [ ] Unknown-member rows (`_sk = -1`) instead of NULL keys; churn aggregate.
 
 ### Phase 4: Refreshes (chunks 2, 3, 4)
-- [ ] Chunk 2: rerun everything and verify incremental behaviour and new SCD2 versions. *(Bronze done Dec 14: e.g. encounters 27,612 + 13,733; Silver/Gold pending.)*
+- [ ] Chunk 2 in tst/prd: release it and let the job run end to end (true branch); verify incremental behaviour and the first SCD2 versions there. *(dev already has chunks 1 + 2 through Gold.)*
 - [ ] Chunk 3: Auto Loader JSON → `_json` Bronze tables → add to the Silver union.
 - [ ] Chunk 4: XML → `_xml` Bronze tables → add to the Silver union. New table: `supplies`.
 
 ### Phase 5: Orchestration (Lakeflow Jobs)
 
 **Job `bronze_ingestion_csv`** (defined in `resources/bronze_ingestion_csv.job.yml`):
-- Tasks: `copy_into` (notebook) → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → `validate_counts` (SQL **file** task `src/notebooks/02_bronze/bronze_ingestion_validation.sql`, true branch only). `add_comments` (notebook `01_setup/03_comments`) also runs after `copy_into` (Dec 20).
+- Tasks: `copy_into` (notebook) → `has_new_data` (If/else: `{{tasks.copy_into.values.total_inserted_rows}} > 0`) → true branch: `validate_counts` (SQL **file** task `src/queries/bronze_ingestion_validation.sql`) and `silver_pipeline` → `gold_pipeline` (**pipeline tasks**, `${resources.pipelines.<key>.id}`, `full_refresh: false`) → `gold_views` (SQL file task `src/queries/top_10_view.sql`). `add_comments` (notebook `01_setup/03_comments`) also runs after `copy_into`.
 - Job parameters `catalog` (= `${var.catalog}`) and `schema`; file arrival trigger on `/Volumes/${var.catalog}/raw/landing/`, `pause_status: ${var.trigger_status}` (PAUSED in dev/tst, UNPAUSED in prd).
 - Dev job `771401957786959` (bound from the UI job); tst job `579633573457760`; prd job `965324681018714` (first prd run: started by `FILE_ARRIVAL`, 252 s, all tasks succeeded).
 
@@ -182,17 +222,23 @@ Lessons learned:
 - One job = one trigger (scheduled, file arrival, table update or continuous). To have two, add a second job with a **Run Job** task that calls the first.
 - Trigger settings: **Wait after last change** (wait until files stop arriving → one run per batch) vs **Minimum time between triggers** (at most one run per interval).
 
-Open items:
-- [ ] `copy_into` timeout to 1800 s and warning to 600 s **in the YAML** (still 600/300).
-- [ ] Notification email (`devesh.uddj@` may be a typo).
-- [ ] Optional: a `nightly` wrapper job (Run Job task + schedule).
+Done (Dec 22–23):
+- [x] Pipeline tasks for Silver and Gold + SQL file task for the views, on the `has_new_data` true branch. Tested in dev and tst: with no new files everything downstream is **Excluded** and the run succeeds.
+- [x] Run a subset on purpose: `databricks jobs run-now --json '{"job_id": <id>, "only": ["silver_pipeline", "gold_pipeline", "gold_views"]}'` (with `--json`, the job ID goes **inside** the JSON). The other tasks show as Disabled.
 
-Later:
-- [ ] Job: release → Bronze → Silver → Gold pipeline, with task dependencies (Silver patients notebook + SDP pipeline task in the `has_new_data` true branch).
-- [ ] Task types: pipeline; a For each task over the file list; table update trigger for Silver.
+Lessons learned (Dec 22–23):
+- **Repair run can't override a condition:** it keeps the upstream results, so a task whose If/else outcome was false is excluded again. Repair is for failed tasks.
+- Excluded has two causes: the condition was not met, or all dependencies were excluded. Neither fails the run.
+- Dropping a Bronze table to force the true branch would break the Silver streams in dev (the checkpoint is tied to the source table's identity) → full refresh needed. Don't destroy data to trigger a pipeline.
+- `copy_into` timeout (600 s) and the notification address are **intentional**; leave them unless a run actually times out.
+
+Open items:
+- [ ] `force_run` job parameter (default `false`) so Silver → Gold can run without new files (OR logic with a second condition task + `run_if: AT_LEAST_ONE_SUCCESS`).
+- [ ] Optional: a `nightly` wrapper job (Run Job task + schedule); a For each task over the file list; table update trigger.
 
 ### Phase 6: Governance (Unity Catalog)
 - [ ] Groups, `GRANT` / `REVOKE` on catalog, schema and table; Volume privileges.
+- [ ] Data access in tst/prd: the pipelines run as the service principal, so it **owns** the Silver/Gold tables and the user can't `SELECT` them (seen Dec 23). Decide the grants (e.g. `SELECT` on `silver`/`gold` for the user or a group), ideally from code (setup notebook or a job task).
 - [ ] Row filter on `COUNTY`; column masks on SSN, names and addresses (`is_account_group_member`).
 - [ ] Dynamic view vs row filter / column mask.
 - [ ] Managed vs external tables (conceptual on Free Edition), `SET MANAGED` / `UNSET MANAGED`.
@@ -246,8 +292,22 @@ Lessons learned (Dec 16–20):
 - An Environment reviewer must be **saved**, and admin bypass turned off, or prd deploys without approval.
 - GH007: commits must use the GitHub noreply email (or turn off "block command line pushes"). Databricks Git folder commits take the author email from the Databricks login.
 
+Done (Dec 22–23):
+- [x] Pipelines in the bundle two ways: Silver by `bundle generate pipeline` + `deployment bind`; Gold the same after a UI rebuild. Promoted dev → tst → prd (#21, #22, #23); tst/prd pipelines created and run by the service principal.
+- [x] Environment-specific pipeline names `healthcare_<layer>_${bundle.target}`.
+
+Lessons learned (Dec 22–23):
+- **Pipeline names must be unique in a workspace** (job names don't): tst and prd in one workspace both wanted `healthcare_silver` → 409 on the prd deploy. A deploy is **not atomic**: the job was updated, the pipeline failed.
+- Renaming a bound resource updates it in place (the bundle tracks it by ID).
+- Substitutions are `${...}`; `$(...)` is plain text to the bundle (shell syntax), so it deployed a pipeline literally named `healthcare_silver_$(bundle.target)`.
+- `bundle generate` copies **resolved** values (e.g. `catalog: dev_healthcare` in the event log); replace every environment-specific value with a variable. When you move a file, search `resources/*.yml` for its old path.
+- **UI edits to a bundle-managed resource are drift:** the next deploy restores the YAML (the Silver schema got switched to `gold` in the UI; a dev deploy fixed it). Bind once per resource; to keep a UI change, copy its YAML back into the file.
+- **A pipeline's first run fixes where its tables live.** The Gold pipeline first ran with the default catalog, so its event log landed in `workspace.default`; later runs failed with "Can not move tables across catalogs". Set catalog, schema and event log before the first run (or create the pipeline from YAML).
+
 Next session (CI/CD):
 - [ ] Hotfix drill (`hotfix/*` from prd → PR to prd, tst, dev).
+- [ ] Untick "require branch up to date" in the `tst-prd` ruleset (tst's merge commits never return to dev, so every promotion PR shows "out of date").
+- [ ] Clean up: the old August pipeline, the home-folder `healthcare_silver/tests` folder.
 - [ ] ruff + pytest as a required `test` check; pin `databricks/setup-cli`; `paths:` filter; newline at the end of `cd.yml`.
 - [ ] Optional: replace the hardcoded `warehouse_id` with a lookup variable. Rotate the service principal secret before it expires (~March 2027).
 
@@ -271,6 +331,14 @@ Topics not naturally covered by the project. Study these from the docs:
 - [ ] Cluster startup failures, library conflicts, out-of-memory errors.
 - [ ] ABAC policies, `DENY`.
 - [ ] Compute types and cost models: all-purpose, job, serverless, SQL warehouse.
+
+---
+
+### Study topics for the next session (requested Dec 23)
+- [ ] Data modeling methodologies: Kimball (star/snowflake), Inmon, Data Vault, One Big Table; SCD types 0/1/2/3/6; why SCD2 dims carry `valid_from` / `valid_to` / `is_current`.
+- [ ] Fact types (transaction, periodic snapshot, accumulating snapshot, factless) and how each is handled in Bronze, Silver and Gold; corrections; late-arriving facts and dimensions.
+- [ ] Gold build methods: materialized view, regular table (CTAS / `CREATE OR REPLACE` / MERGE), streaming table, AUTO CDC FROM SNAPSHOT (table vs function source), view.
+- [ ] AUTO CDC flows: key-based (`sequence_by`, SCD1/SCD2, `apply_as_deletes`, tracked columns) vs from snapshot (periodic vs historical, inferred deletes); consuming the change data feed.
 
 ---
 
