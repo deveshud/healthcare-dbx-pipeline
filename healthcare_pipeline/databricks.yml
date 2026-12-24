@@ -16,7 +16,7 @@ variables:
     description: service principal variable
     default: cba2a890-d6d8-4f46-8afd-0c60b5b69420
   trigger_status:
-    default: PAUSED
+    default: UNPAUSED
 
 permissions:
     - service_principal_name: ${var.service_principal}

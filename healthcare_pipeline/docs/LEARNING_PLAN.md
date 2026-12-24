@@ -11,7 +11,7 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 
 ---
 
-## 1. Current state (Dec 23, 2026)
+## 1. Current state (Dec 24, 2026)
 
 | Item | Status |
 |---|---|
@@ -29,8 +29,9 @@ The VStone project spec (`ref_documents/`) is a **guide, not a rulebook**. Where
 | Silver pipeline `healthcare_silver_<target>` (SDP, 17 tables, bundle-managed) | ✅ dev `da4948e5…`, tst `9b108f00…`, prd `005aa296…` |
 | Gold pipeline `healthcare_gold_<target>` (SDP, 10 materialized views, bundle-managed) | ✅ dev `3a7155d6…`, tst `ded3644f…`, prd `dd9ff891…` |
 | CI/CD (GitHub Actions + rulesets + environments) | ✅ Dec 16–20 (see Phase 8 and `docs/CICD_REFERENCE.md`) |
-| Silver | ✅ dev (chunks 1 + 2); tst being filled (Dec 23); prd: run the pipelines once |
-| Gold | ✅ dev; tst being filled (Dec 23); prd: run the pipelines once |
+| Silver | ✅ dev (chunks 1 + 2); tst + prd (chunk 1: 1,055 patients, 27,612 encounters) |
+| Gold | ✅ dev; tst + prd (chunk 1: `dim_patient` 1,055, `fact_encounter` 27,612, `fact_claim_line` 303,319; 0 NULL keys) |
+| Governance | ✅ groups `data_engineer` / `data_analyst`; grants applied as code by the job (`access_process`) in dev, tst, prd |
 
 ---
 
@@ -232,17 +233,48 @@ Lessons learned (Dec 22–23):
 - Dropping a Bronze table to force the true branch would break the Silver streams in dev (the checkpoint is tied to the source table's identity) → full refresh needed. Don't destroy data to trigger a pipeline.
 - `copy_into` timeout (600 s) and the notification address are **intentional**; leave them unless a run actually times out.
 
+Done (Dec 23–24):
+- [x] `force_run` job parameter (default `"false"`) + condition task `force_requested` (`{{job.parameters.force_run}} == "true"`). `silver_pipeline` depends on `has_new_data` (true) **or** `force_requested` (true): `run_if: AT_LEAST_ONE_SUCCESS`. Tested: `false` → Silver/Gold excluded; `true` → Silver, Gold, views ran, `validate_counts` excluded.
+- [x] One-off parameter override without a deploy: **Run now with different parameters** (UI) or `run-now --json '{"job_id": …, "job_parameters": {…}}'`. No drift, since the job definition is unchanged.
+- [x] SQL file task `access_process` (`src/queries/access_grants.sql`), see Phase 6.
+- [x] prd filled for the first time with `force_run=true` (run `1031123955531572`, all tasks succeeded).
+
+Lessons learned (Dec 23–24):
+- OR logic in Jobs = several condition tasks + `run_if: AT_LEAST_ONE_SUCCESS`. A condition task that evaluated false still shows **Succeeded**; it's the dependent's `outcome` that decides.
+- `run_if` options: `ALL_SUCCESS` (default), `ALL_DONE` (any outcome: cleanup, grants, notifications), `AT_LEAST_ONE_SUCCESS`, `NONE_FAILED`, `AT_LEAST_ONE_FAILED`, `ALL_FAILED`.
+- **If all dependencies are excluded, the task is excluded, whatever its `run_if`.** `access_process` depending only on `gold_views` never ran on no-data days; adding the always-running `add_comments` as a second dependency fixed it (one excluded + one succeeded → `ALL_DONE` runs).
+
 Open items:
-- [ ] `force_run` job parameter (default `false`) so Silver → Gold can run without new files (OR logic with a second condition task + `run_if: AT_LEAST_ONE_SUCCESS`).
 - [ ] Optional: a `nightly` wrapper job (Run Job task + schedule); a For each task over the file list; table update trigger.
 
-### Phase 6: Governance (Unity Catalog)
-- [ ] Groups, `GRANT` / `REVOKE` on catalog, schema and table; Volume privileges.
-- [ ] Data access in tst/prd: the pipelines run as the service principal, so it **owns** the Silver/Gold tables and the user can't `SELECT` them (seen Dec 23). Decide the grants (e.g. `SELECT` on `silver`/`gold` for the user or a group), ideally from code (setup notebook or a job task).
-- [ ] Row filter on `COUNTY`; column masks on SSN, names and addresses (`is_account_group_member`).
-- [ ] Dynamic view vs row filter / column mask.
-- [ ] Managed vs external tables (conceptual on Free Edition), `SET MANAGED` / `UNSET MANAGED`.
-- [ ] Lineage, system tables (`system.billing.usage`, `system.access.audit`).
+### Phase 6: Governance (Unity Catalog) (done Dec 23–24)
+- [x] Groups `data_engineer` (silver + gold) and `data_analyst` (gold only), created in the UI. Free Edition accepts them in UC grants and in `is_account_group_member()`.
+- [x] **Grants as code:** `src/queries/access_grants.sql`, run by job task `access_process` (SQL file task, `depends_on: gold_views + add_comments`, `run_if: ALL_DONE`). In tst/prd it runs as the service principal, so nobody grants by hand. Verified: the user reads tst/prd Silver and Gold through `data_engineer`.
+  ```sql
+  USE CATALOG IDENTIFIER(:catalog);
+  GRANT USE CATALOG ON CATALOG IDENTIFIER(:catalog) TO `data_engineer`;   -- + data_analyst
+  GRANT USE SCHEMA, SELECT ON SCHEMA silver TO `data_engineer`;
+  GRANT USE SCHEMA, SELECT ON SCHEMA gold TO `data_engineer`;             -- + data_analyst
+  ```
+- [x] One-time bootstrap by the catalog owner: `GRANT MANAGE ON CATALOG tst_healthcare / prd_healthcare TO <service principal>`.
+- [x] Volume privileges (dev, manual): `data_engineer` has `USE SCHEMA` on `raw` + `READ VOLUME, WRITE VOLUME` on `raw.landing`; the analyst grant was revoked (analysts work from Gold).
+- [x] Row filter + column mask on a scratch table `gold.patient_pii_demo` (dev only, kept as a sandbox, not in the repo): `county_filter(county, gender)` via `SET ROW FILTER … ON (county, gender)`; `ssn_mask(ssn, county, gender)` via `ALTER COLUMN ssn SET MASK … USING COLUMNS (county, gender)`.
+- [x] Dynamic view vs row filter / column mask; ABAC policy syntax (studied, not built: governed tags need account admin).
+- [x] Managed vs external (concept: no storage credentials on Free Edition, everything here is managed).
+- [x] Lineage (Catalog Explorer tab, `system.access.table_lineage`) and system tables (`access.audit`, `billing.usage`, `lakeflow.job_run_timeline`, `query.history`).
+
+Lessons learned (Phase 6):
+- Reading a table needs **every gate**: `USE CATALOG` + `USE SCHEMA` + `SELECT`. `SELECT ON SCHEMA` covers current **and future** tables. The same goes for volumes: `READ VOLUME` does nothing without `USE SCHEMA`.
+- Unity Catalog privilege names: `USE CATALOG` / `USE SCHEMA` (not Hive's `USAGE`), plain `SELECT` (not `SELECT SCHEMA`). `GRANT … TO`, `REVOKE … FROM`; no `DENY` for table privileges.
+- **`ALL PRIVILEGES` does not include `MANAGE`.** Granting needs ownership or `MANAGE`; the service principal owned the tables but not the catalog/schemas, so it couldn't grant on them until it got `MANAGE`.
+- `IDENTIFIER(:catalog)` works in `GRANT … ON CATALOG`; an expression inside it (`:catalog || '.gold'`) is a syntax error. Use `USE CATALOG IDENTIFIER(:catalog)` and bare schema names.
+- Parameter markers get values only from a job, dashboard, API call or the editor's parameter box. Run by hand without a value: `PARSE_EMPTY_STATEMENT`.
+- A row filter must combine **who** with **the row's value** (`is_account_group_member('x') OR county = …`); a body that ignores the column hides all or nothing. Filters and masks apply to the **owner too**.
+- One row filter per table, one mask per column. Mask: first parameter = the masked column, the rest come from `USING COLUMNS`; it returns the column's type. The **filter runs before the mask**, so test them together per group (as an engineer, the mask's reveal branch was unreachable).
+- `is_account_group_member()` = account groups; `is_member()` = workspace-local groups.
+- Dynamic view: logic in the view, users need `SELECT` on the view **and none on the base table**, or they bypass it. Row filters / masks protect every query path.
+- ABAC: governed tags + `CREATE POLICY … ON CATALOG|SCHEMA … ROW FILTER|COLUMN MASK fn TO … EXCEPT … FOR TABLES [WHEN has_tag_value(…)] MATCH COLUMNS has_tag(…) AS a [ON COLUMN a] USING COLUMNS (…)`. `ON COLUMN` is for masks only; `WHEN` = table tags, `MATCH COLUMNS` = column tags (not inherited). Policies grant nothing; conflicting policies block access. Put the pipeline's run-as identity in `EXCEPT`, or MVs get built from masked data.
+- `information_schema` = what is now; `system.access.audit` = who did what, when; lineage = what feeds what; `billing.usage` = cost; `lakeflow.*` = job/pipeline runs. In lineage queries, `DISTINCT` with `event_time` is still one row per run; filter audit on `event_date` (partition column).
 
 ### Phase 7: Performance
 - [ ] Liquid clustering vs partitioning + Z-order vs `CLUSTER BY AUTO` on a copy of the largest fact table; compare query timings.
@@ -329,16 +361,30 @@ Topics not naturally covered by the project. Study these from the docs:
 - [ ] Lakeflow Connect managed connectors, JDBC/REST ingestion.
 - [ ] Spark UI: skew, shuffle, spill (serverless shows a query profile instead).
 - [ ] Cluster startup failures, library conflicts, out-of-memory errors.
-- [ ] ABAC policies, `DENY`.
+- [x] ABAC policies (syntax, Dec 23). [ ] `DENY` policies (Beta).
 - [ ] Compute types and cost models: all-purpose, job, serverless, SQL warehouse.
 
 ---
 
-### Study topics for the next session (requested Dec 23)
+### Backlog
+- [ ] **P1 orchestrator job** `healthcare_e2e`: Run Job task → `bronze_ingestion_csv` (Bronze only), then Silver pipeline → Gold pipeline → `gold_views` → `access_process`. Move the file arrival trigger to it; drop `force_run` / `force_requested` afterwards (a condition can't cross job boundaries; the pipelines are NO_OP when nothing changed).
+- [ ] Volume grants in `access_grants.sql` (`raw.landing` for `data_engineer`), so tst/prd match dev.
+- [ ] Delete reconciliation (Phase 2 later), unknown-member keys and the churn aggregate (Phase 3 later).
+
+Study topics (concepts, no build):
 - [ ] Data modeling methodologies: Kimball (star/snowflake), Inmon, Data Vault, One Big Table; SCD types 0/1/2/3/6; why SCD2 dims carry `valid_from` / `valid_to` / `is_current`.
 - [ ] Fact types (transaction, periodic snapshot, accumulating snapshot, factless) and how each is handled in Bronze, Silver and Gold; corrections; late-arriving facts and dimensions.
 - [ ] Gold build methods: materialized view, regular table (CTAS / `CREATE OR REPLACE` / MERGE), streaming table, AUTO CDC FROM SNAPSHOT (table vs function source), view.
 - [ ] AUTO CDC flows: key-based (`sequence_by`, SCD1/SCD2, `apply_as_deletes`, tracked columns) vs from snapshot (periodic vs historical, inferred deletes); consuming the change data feed.
+
+---
+
+### Exam prep notes (mock tests, Dec 23)
+Practice quizzes: 25/32, then 9/10 on Auto Loader + JSON. Weak spots to revise:
+- **Auto Loader defaults:** JSON/CSV/XML columns are inferred as STRING (`schemaHints` / `inferColumnTypes`). No schema given → `addNewColumns` (fail → evolve → restart); schema given → `none`; `rescue` never fails; `failOnNewColumns`. Reader: `cloudFiles.schemaLocation`; writer: `checkpointLocation` (pipelines manage both). Millions of files → file notifications / managed file events. SQL: `STREAMING TABLE … FROM STREAM read_files(…)`.
+- **Triggers:** `availableNow` (backlog in many batches, then stop); `once` deprecated; `processingTime`; `continuous` is experimental and not for Auto Loader. Serverless supports `availableNow` only. "Continuous" also means a pipeline setting and a job trigger type.
+- **Semi-structured:** `.` for STRUCT, `:` for JSON STRING and VARIANT, `::` to cast, `[0]` is 0-based, a missing path → NULL. `from_json(col, schema)` → STRUCT; `parse_json` / `try_parse_json` → VARIANT; `to_json` goes back to text; `explode` makes rows, `flatten` doesn't. VARIANT = flexible + fast (binary, shredded); STRUCT = stable schema; STRING = re-parsed on every query.
+- **Performance:** liquid clustering replaces partitioning and ZORDER (keys change without a rewrite, max 4); stats on the first 32 columns; AQE coalesces partitions, switches to broadcast, splits skew. Query profile: CPU ≈ task time → compute-bound; CPU ≪ task time → waiting on I/O, shuffle or spill; task time ≈ wall-clock → no parallelism.
 
 ---
 
